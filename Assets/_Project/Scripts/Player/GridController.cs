@@ -26,7 +26,9 @@ public class GridController : MonoBehaviour
     public int CurrentActionPoints => _currentActionPoints;
     public bool IsMyTurn => _isMyTurn;
     public bool IsMoving => _isMoving;
-    public bool CanAct => _isMyTurn && !_isMoving;
+    // Действовать можно только в свой ход (и не во время бега по маршруту)
+    public bool CanAct => _isMyTurn && !_isMoving
+        && (TurnManager.Instance == null || TurnManager.Instance.currentPhase == TurnManager.TurnPhase.Player);
 
     private List<GameObject> _activeDots = new List<GameObject>();
     private List<Vector2Int> _remainingPath = new List<Vector2Int>(); // Хвост длинного пути
@@ -67,7 +69,7 @@ public class GridController : MonoBehaviour
         {
             _currentActionPoints = 0;
             _isMyTurn = false;
-            TurnManager.Instance.EndPlayerTurn();
+            if (TurnManager.Instance != null) TurnManager.Instance.EndPlayerTurn();
         }
         return true;
     }
@@ -85,6 +87,15 @@ public class GridController : MonoBehaviour
         EventBus.Subscribe<PathRequestEvent>(OnPathRequested);
         EventBus.Subscribe<PlayerTurnStartedEvent>(OnTurnStarted);
         EventBus.Subscribe<PlayerEndTurnRequestEvent>(OnManualEndTurnRequested);
+    }
+
+    private void OnDisable()
+    {
+        // Отписываемся, чтобы при выключении/пересоздании объекта не оставалось
+        // «мёртвых» подписок в шине событий
+        EventBus.Unsubscribe<PathRequestEvent>(OnPathRequested);
+        EventBus.Unsubscribe<PlayerTurnStartedEvent>(OnTurnStarted);
+        EventBus.Unsubscribe<PlayerEndTurnRequestEvent>(OnManualEndTurnRequested);
     }
 
     private void Start()
