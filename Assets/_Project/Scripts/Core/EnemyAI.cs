@@ -109,23 +109,23 @@ public class EnemyAI : MonoBehaviour
 
         while (apLeft > 0)
         {
-            Vector2Int nextStep = CalculateNextStepTowards(playerGridPos);
-
-            if (nextStep == _currentGridPos || nextStep == playerGridPos)
+            // Игрок на соседней клетке (в т.ч. по диагонали) — атакуем, оставаясь на месте.
+            // На клетку игрока враг не заходит: она не рассматривается как цель движения.
+            if (IsAdjacentTo(playerGridPos))
             {
-                if (nextStep == playerGridPos && _stats != null)
-                {
-                    Debug.Log(_stats.EnemyName + " " + LocalizationManager.Get("log_attack") + " " + _stats.damage + " " + LocalizationManager.Get("log_damage"));
-    
-                    // Снова находим ссылку на игрока для отправки события урона
-                    GridController playerInstance = FindFirstObjectByType<GridController>();
-                    if (playerInstance != null)
-                    {
-                        EventBus.Publish(new DamageEvent { Target = playerInstance.gameObject, Amount = _stats.damage });
-                    }
-                }
+                AttackPlayer();
+                apLeft--;
+                yield return new WaitForSeconds(0.2f);
+                continue;
             }
 
+            Vector2Int nextStep = CalculateNextStepTowards(playerGridPos);
+
+            // Идти некуда — враг остается на месте и завершает ход
+            if (nextStep == _currentGridPos)
+            {
+                break;
+            }
 
             _isMoving = true;
             Vector3 startPos = transform.position;
@@ -144,7 +144,6 @@ public class EnemyAI : MonoBehaviour
             // Страховка: удерживаем фишку горизонтально после каждого шага
             transform.rotation = Quaternion.Euler(90f, 0f, 0f); 
             _currentGridPos = nextStep;
-            _currentGridPos = nextStep;
             _isMoving = false;
 
             apLeft--;
@@ -152,6 +151,25 @@ public class EnemyAI : MonoBehaviour
         }
 
         EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
+    }
+
+    // Соседняя клетка по правилам движения врага (8 направлений, включая диагонали)
+    private bool IsAdjacentTo(Vector2Int cell)
+    {
+        int distX = Mathf.Abs(cell.x - _currentGridPos.x);
+        int distY = Mathf.Abs(cell.y - _currentGridPos.y);
+        return Mathf.Max(distX, distY) == 1;
+    }
+
+    private void AttackPlayer()
+    {
+        if (_stats == null) return;
+
+        GridController playerInstance = FindFirstObjectByType<GridController>();
+        if (playerInstance == null) return;
+
+        Debug.Log(_stats.EnemyName + " " + LocalizationManager.Get("log_attack") + " " + _stats.damage + " " + LocalizationManager.Get("log_damage"));
+        EventBus.Publish(new DamageEvent { Target = playerInstance.gameObject, Amount = _stats.damage });
     }
 
     private Vector2Int CalculateNextStepTowards(Vector2Int playerPos)
@@ -166,14 +184,31 @@ public class EnemyAI : MonoBehaviour
 
         Vector2Int targetStep = _currentGridPos + new Vector2Int(stepX, stepY);
 
-        if (GridGenerator.Instance.IsCellWalkable(targetStep)) return targetStep;
+        // Клетка игрока запрещена для шага: рядом с игроком враг только атакует
+        if (targetStep != playerPos && IsCellFreeForEnemy(targetStep)) return targetStep;
 
         Vector2Int altX = _currentGridPos + new Vector2Int(stepX, 0);
-        if (GridGenerator.Instance.IsCellWalkable(altX)) return altX;
+        if (altX != _currentGridPos && altX != playerPos && IsCellFreeForEnemy(altX)) return altX;
 
         Vector2Int altY = _currentGridPos + new Vector2Int(0, stepY);
-        if (GridGenerator.Instance.IsCellWalkable(altY)) return altY;
+        if (altY != _currentGridPos && altY != playerPos && IsCellFreeForEnemy(altY)) return altY;
 
         return _currentGridPos;
+    }
+
+    // Проходимая клетка, на которой не стоит другой враг
+    private bool IsCellFreeForEnemy(Vector2Int cell)
+    {
+        if (!GridGenerator.Instance.IsCellWalkable(cell)) return false;
+
+        EnemyAI[] enemies = FindObjectsByType<EnemyAI>(FindObjectsInactive.Exclude);
+        for (int i = 0; i < enemies.Length; i++)
+        {
+            EnemyAI other = enemies[i];
+            if (other == null || other == this) continue;
+            if (other.GridPosition == cell) return false;
+        }
+
+        return true;
     }
 }

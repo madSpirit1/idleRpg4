@@ -25,6 +25,16 @@ public class GridController : MonoBehaviour
     private List<GameObject> _activeDots = new List<GameObject>();
     private List<Vector2Int> _remainingPath = new List<Vector2Int>(); // Хвост длинного пути
 
+    private void Awake()
+    {
+        // Игроку нужен Health, чтобы он получал урон от DamageEvent.
+        // Если компонент не добавлен в сцене/префабе — добавляем его кодом.
+        if (GetComponent<Health>() == null)
+        {
+            gameObject.AddComponent<Health>();
+        }
+    }
+
     private void OnEnable()
     {
         EventBus.Subscribe<PathRequestEvent>(OnPathRequested);
