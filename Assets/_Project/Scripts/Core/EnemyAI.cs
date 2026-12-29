@@ -1,11 +1,22 @@
 using UnityEngine;
 using System.Collections;
+using System.Collections.Generic;
 
 public class EnemyAI : MonoBehaviour
 {
     [Header("JSON Settings")]
     public string enemyTypeID = "bandit"; // Перезапишется спавнером при создании кодом
     public float moveSpeed = 4f;
+
+    // Клетки, на которые враги уже шагают в этом ходу: другие враги их обходят,
+    // чтобы две фишки не вставали на одну клетку.
+    private static readonly Dictionary<EnemyAI, Vector2Int> ReservedSteps = new Dictionary<EnemyAI, Vector2Int>();
+
+    private static readonly Vector2Int[] MoveDirections =
+    {
+        new Vector2Int(0, 1), new Vector2Int(0, -1), new Vector2Int(1, 0), new Vector2Int(-1, 0),
+        new Vector2Int(1, 1), new Vector2Int(-1, 1), new Vector2Int(1, -1), new Vector2Int(-1, -1)
+    };
 
     private EnemyStats _stats;
     private Vector2Int _currentGridPos;
@@ -37,6 +48,7 @@ public class EnemyAI : MonoBehaviour
         // Важно: убитый враг уничтожается, и без отписки его обработчик
         // остался бы в EventBus и ломал бы следующие ходы врагов.
         EventBus.Unsubscribe<EnemyTurnStartedEvent>(OnEnemyTurnStarted);
+        ReservedSteps.Remove(this);
     }
 
     private void Start()
@@ -182,6 +194,8 @@ public class EnemyAI : MonoBehaviour
             }
 
             _isMoving = true;
+            ReservedSteps[this] = nextStep;
+
             Vector3 startPos = transform.position;
             Vector3 targetWorldPos = new Vector3((float)nextStep.x, 0.1f, (float)nextStep.y);
             float elapsed = 0f;
@@ -198,21 +212,26 @@ public class EnemyAI : MonoBehaviour
             // Страховка: удерживаем фишку горизонтально после каждого шага
             transform.rotation = Quaternion.Euler(90f, 0f, 0f); 
             _currentGridPos = nextStep;
+            ReservedSteps.Remove(this);
             _isMoving = false;
 
             apLeft--;
             yield return new WaitForSeconds(0.2f);
         }
 
+        ReservedSteps.Remove(this);
         EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
     }
 
     // Соседняя клетка по правилам движения врага (8 направлений, включая диагонали)
+    private static bool AreAdjacent(Vector2Int a, Vector2Int b)
+    {
+        return Mathf.Max(Mathf.Abs(a.x - b.x), Mathf.Abs(a.y - b.y)) == 1;
+    }
+
     private bool IsAdjacentTo(Vector2Int cell)
     {
-        int distX = Mathf.Abs(cell.x - _currentGridPos.x);
-        int distY = Mathf.Abs(cell.y - _currentGridPos.y);
-        return Mathf.Max(distX, distY) == 1;
+        return AreAdjacent(_currentGridPos, cell);
     }
 
     private void AttackPlayer()
@@ -226,31 +245,61 @@ public class EnemyAI : MonoBehaviour
         EventBus.Publish(new DamageEvent { Target = playerInstance.gameObject, Amount = _stats.damage });
     }
 
+    // Ищет кратчайший путь по проходимым клеткам (BFS, 8 направлений) до клетки,
+    // соседней с игроком, и возвращает первый шаг по этому пути.
+    // Стены, вода, другие враги и клетка игрока считаются непроходимыми,
+    // поэтому враг сам обходит препятствия, а не упирается в них.
     private Vector2Int CalculateNextStepTowards(Vector2Int playerPos)
     {
-        int stepX = 0;
-        if (playerPos.x > _currentGridPos.x) stepX = 1;
-        else if (playerPos.x < _currentGridPos.x) stepX = -1;
+        if (_currentGridPos == playerPos) return _currentGridPos;
 
-        int stepY = 0;
-        if (playerPos.y > _currentGridPos.y) stepY = 1;
-        else if (playerPos.y < _currentGridPos.y) stepY = -1;
+        Queue<Vector2Int> queue = new Queue<Vector2Int>();
+        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
 
-        Vector2Int targetStep = _currentGridPos + new Vector2Int(stepX, stepY);
+        queue.Enqueue(_currentGridPos);
+        cameFrom[_currentGridPos] = _currentGridPos;
 
-        // Клетка игрока запрещена для шага: рядом с игроком враг только атакует
-        if (targetStep != playerPos && IsCellFreeForEnemy(targetStep)) return targetStep;
+        bool found = false;
+        Vector2Int goal = _currentGridPos;
 
-        Vector2Int altX = _currentGridPos + new Vector2Int(stepX, 0);
-        if (altX != _currentGridPos && altX != playerPos && IsCellFreeForEnemy(altX)) return altX;
+        while (queue.Count > 0 && !found)
+        {
+            Vector2Int current = queue.Dequeue();
 
-        Vector2Int altY = _currentGridPos + new Vector2Int(0, stepY);
-        if (altY != _currentGridPos && altY != playerPos && IsCellFreeForEnemy(altY)) return altY;
+            // Дошли до клетки, с которой можно атаковать игрока
+            if (AreAdjacent(current, playerPos))
+            {
+                goal = current;
+                found = true;
+                break;
+            }
 
-        return _currentGridPos;
+            for (int i = 0; i < MoveDirections.Length; i++)
+            {
+                Vector2Int next = current + MoveDirections[i];
+
+                // На клетку игрока враг не заходит — только атакует с соседней
+                if (next == playerPos) continue;
+                if (cameFrom.ContainsKey(next)) continue;
+                if (!IsCellFreeForEnemy(next)) continue;
+
+                cameFrom[next] = current;
+                queue.Enqueue(next);
+            }
+        }
+
+        if (!found) return _currentGridPos;
+
+        // Восстанавливаем путь от цели обратно до старта и берём первый шаг
+        Vector2Int step = goal;
+        while (cameFrom[step] != _currentGridPos)
+        {
+            step = cameFrom[step];
+        }
+        return step;
     }
 
-    // Проходимая клетка, на которой не стоит другой враг
+    // Проходимая клетка, на которой не стоит и на которую не шагает другой враг
     private bool IsCellFreeForEnemy(Vector2Int cell)
     {
         if (!GridGenerator.Instance.IsCellWalkable(cell)) return false;
@@ -266,6 +315,9 @@ public class EnemyAI : MonoBehaviour
             if (otherHealth != null && otherHealth.IsDead) continue;
 
             if (other.GridPosition == cell) return false;
+
+            Vector2Int reserved;
+            if (ReservedSteps.TryGetValue(other, out reserved) && reserved == cell) return false;
         }
 
         return true;

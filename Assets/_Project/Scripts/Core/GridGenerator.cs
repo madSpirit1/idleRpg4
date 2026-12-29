@@ -14,6 +14,20 @@ public class GridGenerator : MonoBehaviour
     public GameObject tilePrefab; 
     public List<TileDataConfig> availableTiles; 
 
+    [Header("Генерация карты")]
+    [Tooltip("Шанс горы на клетку (0..1). Остальная часть карты — трава.")]
+    [Range(0f, 1f)] public float wallChance = 0.08f;
+    [Tooltip("Шанс воды на клетку (0..1).")]
+    [Range(0f, 1f)] public float waterChance = 0.08f;
+    [Tooltip("Гарантировать, что вся проходимая земля соединена в один массив (проходы везде).")]
+    public bool ensureLandConnectivity = true;
+
+    private static readonly Vector2Int[] AllDirections =
+    {
+        new Vector2Int(0, 1), new Vector2Int(0, -1), new Vector2Int(1, 0), new Vector2Int(-1, 0),
+        new Vector2Int(1, 1), new Vector2Int(-1, 1), new Vector2Int(1, -1), new Vector2Int(-1, -1)
+    };
+
     private WorldTile[,] _gridArray;
     private string _savePath;
 
@@ -188,27 +202,193 @@ public class GridGenerator : MonoBehaviour
             return;
         }
 
-        // Защищенный цикл: идем до тех пор, пока x НЕ равен и НЕ больше width
-        for (int x = 0; !(x >= width); x++)
+        // Ищем конфиги по именам, чтобы генерация не зависела от порядка в списке сцены
+        TileDataConfig grass = FindTileByName("Grass");
+        if (grass == null) grass = FindTileByWalkability(true);
+        if (grass == null) grass = availableTiles[0];
+
+        TileDataConfig wall = FindTileByName("Wall");
+        if (wall == null) wall = FindTileByWalkability(false);
+
+        TileDataConfig water = FindTileByName("Water");
+        if (water == null) water = FindTileByWalkability(false);
+        if (water == wall) water = null;
+
+        // 1. Сначала вся карта — трава (проходимая земля)
+        TileDataConfig[,] map = new TileDataConfig[width, height];
+        for (int x = 0; x < width; x++)
         {
-            for (int z = 0; !(z >= height); z++)
+            for (int z = 0; z < height; z++)
             {
-                Vector2Int currentPos = new Vector2Int(x, z);
-                Vector3 spawnPos = new Vector3((float)x, 0f, (float)z);
+                map[x, z] = grass;
+            }
+        }
 
-                GameObject newTileObj = Instantiate(tilePrefab, spawnPos, Quaternion.identity, transform);
-                WorldTile worldTile = newTileObj.GetComponent<WorldTile>();
+        // 2. Редко расставляем горы и воду
+        float wallLimit = Mathf.Clamp01(wallChance);
+        float waterLimit = wallLimit + Mathf.Clamp01(waterChance);
 
-                if (worldTile != null)
+        for (int x = 0; x < width; x++)
+        {
+            for (int z = 0; z < height; z++)
+            {
+                // Клетка, где появляется игрок, всегда должна быть проходимой
+                if (x == 0 && z == 0) continue;
+
+                float roll = Random.value;
+                if (wall != null && roll < wallLimit)
                 {
-                    int randomIndex = Random.Range(0, availableTiles.Count);
-                    TileDataConfig randomConfig = availableTiles[randomIndex];
-
-                    worldTile.Initialize(currentPos, randomConfig);
-                    _gridArray[x, z] = worldTile;
+                    map[x, z] = wall;
+                }
+                else if (water != null && roll < waterLimit)
+                {
+                    map[x, z] = water;
                 }
             }
         }
+
+        // 3. Прорубаем проходы, если какой-то участок земли оказался отрезан
+        if (ensureLandConnectivity)
+        {
+            EnsureLandConnected(map, grass);
+        }
+
+        // 4. Создаём тайлы по готовой карте
+        for (int x = 0; x < width; x++)
+        {
+            for (int z = 0; z < height; z++)
+            {
+                SpawnTileAt(x, z, map[x, z]);
+            }
+        }
+    }
+
+    private TileDataConfig FindTileByName(string tileName)
+    {
+        for (int i = 0; i < availableTiles.Count; i++)
+        {
+            TileDataConfig config = availableTiles[i];
+            if (config == null) continue;
+            if (string.Equals(config.tileName, tileName, System.StringComparison.OrdinalIgnoreCase)) return config;
+        }
+        return null;
+    }
+
+    private TileDataConfig FindTileByWalkability(bool walkable)
+    {
+        for (int i = 0; i < availableTiles.Count; i++)
+        {
+            TileDataConfig config = availableTiles[i];
+            if (config != null && config.isWalkable == walkable) return config;
+        }
+        return null;
+    }
+
+    // Делает так, чтобы любая проходимая клетка была достижима из стартовой (0,0)
+    private void EnsureLandConnected(TileDataConfig[,] map, TileDataConfig grass)
+    {
+        Vector2Int start = new Vector2Int(0, 0);
+        map[start.x, start.y] = grass;
+
+        bool[,] reachable = FloodFillWalkable(map, start);
+
+        int safety = width * height * 4;
+        while (safety > 0)
+        {
+            safety--;
+
+            Vector2Int island = FindUnreachableWalkable(map, reachable);
+            if (island.x < 0) return; // вся земля в одном массиве
+
+            CarvePathToReachable(map, grass, island, reachable);
+            reachable = FloodFillWalkable(map, start);
+        }
+    }
+
+    // Обход проходимых клеток в 8 направлений (как ходят игрок и враги)
+    private bool[,] FloodFillWalkable(TileDataConfig[,] map, Vector2Int start)
+    {
+        bool[,] visited = new bool[width, height];
+        Queue<Vector2Int> queue = new Queue<Vector2Int>();
+
+        visited[start.x, start.y] = true;
+        queue.Enqueue(start);
+
+        while (queue.Count > 0)
+        {
+            Vector2Int current = queue.Dequeue();
+
+            for (int i = 0; i < AllDirections.Length; i++)
+            {
+                Vector2Int next = current + AllDirections[i];
+                if (!IsInsideGrid(next)) continue;
+                if (visited[next.x, next.y]) continue;
+                if (!map[next.x, next.y].isWalkable) continue;
+
+                visited[next.x, next.y] = true;
+                queue.Enqueue(next);
+            }
+        }
+
+        return visited;
+    }
+
+    private Vector2Int FindUnreachableWalkable(TileDataConfig[,] map, bool[,] reachable)
+    {
+        for (int x = 0; x < width; x++)
+        {
+            for (int z = 0; z < height; z++)
+            {
+                if (map[x, z].isWalkable && !reachable[x, z]) return new Vector2Int(x, z);
+            }
+        }
+        return new Vector2Int(-1, -1);
+    }
+
+    // Ищет кратчайший путь от отрезанного участка до достижимой земли (сквозь горы/воду)
+    // и превращает его в траву — получается сухопутный проход.
+    private void CarvePathToReachable(TileDataConfig[,] map, TileDataConfig grass, Vector2Int from, bool[,] reachable)
+    {
+        Queue<Vector2Int> queue = new Queue<Vector2Int>();
+        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
+
+        queue.Enqueue(from);
+        cameFrom[from] = from;
+
+        Vector2Int target = from;
+
+        while (queue.Count > 0)
+        {
+            Vector2Int current = queue.Dequeue();
+            if (reachable[current.x, current.y])
+            {
+                target = current;
+                break;
+            }
+
+            for (int i = 0; i < AllDirections.Length; i++)
+            {
+                Vector2Int next = current + AllDirections[i];
+                if (!IsInsideGrid(next)) continue;
+                if (cameFrom.ContainsKey(next)) continue;
+
+                cameFrom[next] = current;
+                queue.Enqueue(next);
+            }
+        }
+
+        Vector2Int cell = target;
+        while (true)
+        {
+            map[cell.x, cell.y] = grass;
+            if (cell == from) break;
+            cell = cameFrom[cell];
+        }
+    }
+
+    private bool IsInsideGrid(Vector2Int cell)
+    {
+        return cell.x >= 0 && cell.x < width && cell.y >= 0 && cell.y < height;
     }
 
     public bool IsCellWalkable(Vector2Int targetPos)
