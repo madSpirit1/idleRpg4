@@ -7,8 +7,8 @@ public class GridGenerator : MonoBehaviour
     public static GridGenerator Instance { get; private set; }
 
     [Header("Grid Size")]
-    public int width = 10;
-    public int height = 10;
+    public int width = 24;
+    public int height = 24;
 
     [Header("Prefabs")]
     public GameObject tilePrefab; 
@@ -16,11 +16,15 @@ public class GridGenerator : MonoBehaviour
 
     [Header("Генерация карты")]
     [Tooltip("Шанс горы на клетку (0..1). Остальная часть карты — трава.")]
-    [Range(0f, 1f)] public float wallChance = 0.08f;
+    [Range(0f, 1f)] public float wallChance = 0.06f;
     [Tooltip("Шанс воды на клетку (0..1).")]
-    [Range(0f, 1f)] public float waterChance = 0.08f;
+    [Range(0f, 1f)] public float waterChance = 0.05f;
+    [Tooltip("Шанс дерева на клетку (0..1). Деревья непроходимы и перекрывают обзор.")]
+    [Range(0f, 1f)] public float treeChance = 0.08f;
     [Tooltip("Гарантировать, что вся проходимая земля соединена в один массив (проходы везде).")]
     public bool ensureLandConnectivity = true;
+    [Tooltip("Сколько клеток вокруг старта игрока (0,0) всегда оставлять травой без препятствий.")]
+    [Range(1, 5)] public int spawnClearRadius = 2;
 
     private static readonly Vector2Int[] AllDirections =
     {
@@ -40,6 +44,12 @@ public class GridGenerator : MonoBehaviour
         
         // Файл сохранения будет лежать в корневой папке проекта/билда
         _savePath = Path.Combine(Application.persistentDataPath, "grid_save.json");
+
+        // Туман войны живёт на том же объекте, что и сетка
+        if (Instance == this && GetComponent<FogOfWar>() == null)
+        {
+            gameObject.AddComponent<FogOfWar>();
+        }
     }
 
     private void Start()
@@ -57,6 +67,12 @@ public class GridGenerator : MonoBehaviour
             {
                 EnemySpawner.Instance.SpawnEnemiesOnReadyGrid();
             }
+
+            // Первый пересчёт тумана войны: открываем клетки вокруг игрока
+            if (FogOfWar.Instance != null)
+            {
+                FogOfWar.Instance.RecomputeVisibility();
+            }
         // }
     }
 
@@ -73,7 +89,7 @@ public class GridGenerator : MonoBehaviour
     //     }
     // }
 
-    private void SpawnTileAt(int x, int z, TileDataConfig config)
+    private void SpawnTileAt(int x, int z, TileDataConfig config, bool explored = false)
     {
         Vector2Int currentPos = new Vector2Int(x, z);
         Vector3 spawnPos = new Vector3((float)x, 0f, (float)z);
@@ -84,7 +100,13 @@ public class GridGenerator : MonoBehaviour
         if (worldTile != null)
         {
             worldTile.Initialize(currentPos, config);
+            worldTile.Data.explored = explored;
             _gridArray[x, z] = worldTile;
+
+            if (explored && FogOfWar.Instance != null)
+            {
+                FogOfWar.Instance.SetExplored(currentPos, true);
+            }
         }
     }
 
@@ -102,6 +124,11 @@ public class GridGenerator : MonoBehaviour
                 WorldTile tile = _gridArray[x, z];
                 if (tile != null && tile.Data != null)
                 {
+                    // Сохраняем, была ли клетка уже разведана (туман войны)
+                    if (FogOfWar.Instance != null)
+                    {
+                        tile.Data.explored = FogOfWar.Instance.IsCellExplored(new Vector2Int(x, z));
+                    }
                     wrapper.tiles.Add(tile.Data);
                 }
             }
@@ -143,6 +170,12 @@ public class GridGenerator : MonoBehaviour
         height = wrapper.height;
         _gridArray = new WorldTile[width, height];
 
+        // Готовим туман войны под новый размер карты
+        if (FogOfWar.Instance != null)
+        {
+            FogOfWar.Instance.ResetForGrid(width, height);
+        }
+
         // 3. Восстанавливаем тайлы по их свойствам
         foreach (TileSaveData tileData in wrapper.tiles)
         {
@@ -151,13 +184,19 @@ public class GridGenerator : MonoBehaviour
             
             if (savedConfig != null)
             {
-                SpawnTileAt(tileData.gridPosition.x, tileData.gridPosition.y, savedConfig);
+                SpawnTileAt(tileData.gridPosition.x, tileData.gridPosition.y, savedConfig, tileData.explored);
             }
             else
             {
                 // Запасной вариант, если конфиг удалили из проекта — спавним первый доступный
-                SpawnTileAt(tileData.gridPosition.x, tileData.gridPosition.y, availableTiles[0]);
+                SpawnTileAt(tileData.gridPosition.x, tileData.gridPosition.y, availableTiles[0], tileData.explored);
             }
+        }
+
+        // 4. Пересчитываем видимость вокруг игрока
+        if (FogOfWar.Instance != null)
+        {
+            FogOfWar.Instance.RecomputeVisibility();
         }
 
         Debug.Log("Карта успешно загружена из файла!");
@@ -214,6 +253,23 @@ public class GridGenerator : MonoBehaviour
         if (water == null) water = FindTileByWalkability(false);
         if (water == wall) water = null;
 
+        TileDataConfig tree = FindTileByName("Tree");
+        if (tree == null)
+        {
+            // Если ассет Tree.asset ещё не добавлен в список сцены — создаём конфиг на лету
+            tree = ScriptableObject.CreateInstance<TileDataConfig>();
+            tree.tileName = "Tree";
+            tree.isWalkable = false;
+            tree.blocksVision = true;
+            tree.debugColor = Color.white;
+        }
+
+        // 0. Готовим массивы тумана войны под размер карты
+        if (FogOfWar.Instance != null)
+        {
+            FogOfWar.Instance.ResetForGrid(width, height);
+        }
+
         // 1. Сначала вся карта — трава (проходимая земля)
         TileDataConfig[,] map = new TileDataConfig[width, height];
         for (int x = 0; x < width; x++)
@@ -224,16 +280,18 @@ public class GridGenerator : MonoBehaviour
             }
         }
 
-        // 2. Редко расставляем горы и воду
+        // 2. Редко расставляем горы, воду и деревья
         float wallLimit = Mathf.Clamp01(wallChance);
         float waterLimit = wallLimit + Mathf.Clamp01(waterChance);
+        float treeLimit = waterLimit + Mathf.Clamp01(treeChance);
 
+        int clearRadius = Mathf.Max(1, spawnClearRadius);
         for (int x = 0; x < width; x++)
         {
             for (int z = 0; z < height; z++)
             {
-                // Клетка, где появляется игрок, всегда должна быть проходимой
-                if (x == 0 && z == 0) continue;
+                // Стартовая поляна вокруг игрока (0,0) всегда остаётся травой
+                if (x <= clearRadius && z <= clearRadius) continue;
 
                 float roll = Random.value;
                 if (wall != null && roll < wallLimit)
@@ -243,6 +301,10 @@ public class GridGenerator : MonoBehaviour
                 else if (water != null && roll < waterLimit)
                 {
                     map[x, z] = water;
+                }
+                else if (roll < treeLimit)
+                {
+                    map[x, z] = tree;
                 }
             }
         }
@@ -386,9 +448,24 @@ public class GridGenerator : MonoBehaviour
         }
     }
 
-    private bool IsInsideGrid(Vector2Int cell)
+    public bool IsInsideGrid(Vector2Int cell)
     {
         return cell.x >= 0 && cell.x < width && cell.y >= 0 && cell.y < height;
+    }
+
+    // Тайл по координатам клетки (null, если клетка вне карты)
+    public WorldTile GetTile(int x, int z)
+    {
+        if (x < 0 || x >= width || z < 0 || z >= height) return null;
+        return _gridArray[x, z];
+    }
+
+    // Перекрывает ли клетка обзор (стена, дерево). За пределами карты — перекрывает
+    public bool IsCellSightBlocking(Vector2Int cell)
+    {
+        if (!IsInsideGrid(cell)) return true;
+        WorldTile tile = _gridArray[cell.x, cell.y];
+        return tile == null || tile.BlocksVision;
     }
 
     public bool IsCellWalkable(Vector2Int targetPos)

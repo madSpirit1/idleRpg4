@@ -23,6 +23,10 @@ public class EnemyAI : MonoBehaviour
     private bool _isMoving = false;
     private SpriteRenderer _spriteRenderer;
 
+    // Визуал врага скрывается, когда его клетка вне зоны видимости игрока (туман войны)
+    private Renderer[] _renderers;
+    private bool _visibleInFog = true;
+
     // Логическая клетка врага (не мировая позиция — она меняется во время шага)
     public Vector2Int GridPosition => _currentGridPos;
 
@@ -30,6 +34,7 @@ public class EnemyAI : MonoBehaviour
     {
         // Ищем отрисовщик спрайтов на фишке или в ее дочерних объектах
         _spriteRenderer = GetComponentInChildren<SpriteRenderer>();
+        _renderers = GetComponentsInChildren<Renderer>(true);
 
         // Контейнер временных эффектов (кровотечение, яд, замедление, заморозка)
         if (GetComponent<EnemyStatus>() == null)
@@ -41,6 +46,7 @@ public class EnemyAI : MonoBehaviour
     private void OnEnable()
     {
         EventBus.Subscribe<EnemyTurnStartedEvent>(OnEnemyTurnStarted);
+        EventBus.Subscribe<FogOfWarUpdatedEvent>(OnFogOfWarUpdated);
     }
 
     private void OnDisable()
@@ -48,6 +54,7 @@ public class EnemyAI : MonoBehaviour
         // Важно: убитый враг уничтожается, и без отписки его обработчик
         // остался бы в EventBus и ломал бы следующие ходы врагов.
         EventBus.Unsubscribe<EnemyTurnStartedEvent>(OnEnemyTurnStarted);
+        EventBus.Unsubscribe<FogOfWarUpdatedEvent>(OnFogOfWarUpdated);
         ReservedSteps.Remove(this);
     }
 
@@ -67,6 +74,8 @@ public class EnemyAI : MonoBehaviour
     
         // ЖЕЛЕЗОБЕТОННЫЙ ПОВОРОТ: принудительно кладем фишку плашмя на пол кодом при старте!
         transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+
+        RefreshFogVisibility();
     }
 
     // Ставит врага на конкретную клетку сразу после Instantiate (Start еще не успел выполниться).
@@ -76,6 +85,29 @@ public class EnemyAI : MonoBehaviour
         _currentGridPos = cell;
         transform.position = new Vector3((float)cell.x, 0.1f, (float)cell.y);
         transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+        RefreshFogVisibility();
+    }
+
+    // =====================================================================
+    // Туман войны: враг виден только на клетках в зоне видимости игрока
+    // =====================================================================
+    private void OnFogOfWarUpdated(FogOfWarUpdatedEvent data)
+    {
+        RefreshFogVisibility();
+    }
+
+    private void RefreshFogVisibility()
+    {
+        bool visible = FogOfWar.Instance == null || FogOfWar.Instance.IsCellVisible(_currentGridPos);
+        if (visible == _visibleInFog) return;
+
+        _visibleInFog = visible;
+        if (_renderers == null) return;
+
+        for (int i = 0; i < _renderers.Length; i++)
+        {
+            if (_renderers[i] != null) _renderers[i].enabled = visible;
+        }
     }
 
     // ВЫЗЫВАЕТСЯ ПРИ СТАРТЕ ИЛИ СПАВНЕ КОДОМ
@@ -172,9 +204,17 @@ public class EnemyAI : MonoBehaviour
     private IEnumerator EnemyTurnRoutine(Vector2Int playerGridPos, int actionPoints)
     {
         int apLeft = actionPoints;
+        Health selfHealth = GetComponent<Health>();
 
         while (apLeft > 0)
         {
+            // Если враг погиб, пока ждал своей очереди (например, от горения/яда) —
+            // дальше не действуем, но ход обязательно завершаем.
+            if (selfHealth != null && selfHealth.IsDead)
+            {
+                break;
+            }
+
             // Игрок на соседней клетке (в т.ч. по диагонали) — атакуем, оставаясь на месте.
             // На клетку игрока враг не заходит: она не рассматривается как цель движения.
             if (IsAdjacentTo(playerGridPos))
@@ -214,6 +254,7 @@ public class EnemyAI : MonoBehaviour
             _currentGridPos = nextStep;
             ReservedSteps.Remove(this);
             _isMoving = false;
+            RefreshFogVisibility();
 
             apLeft--;
             yield return new WaitForSeconds(0.2f);

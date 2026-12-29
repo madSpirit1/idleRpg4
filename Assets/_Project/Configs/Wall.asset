@@ -14,5 +14,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::TileDataConfig
   tileName: Wall
   isWalkable: 0
+  blocksVision: 1
   tileSprite: {fileID: 0}
   debugColor: {r: 0.735849, g: 0.22229567, b: 0.20478818, a: 1}

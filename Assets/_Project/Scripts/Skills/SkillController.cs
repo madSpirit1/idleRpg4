@@ -252,6 +252,13 @@ public class SkillController : MonoBehaviour
             return false;
         }
 
+        // Дополнительная проверка фазы хода: скилы доступны только в ход игрока
+        if (TurnManager.Instance != null && TurnManager.Instance.currentPhase != TurnManager.TurnPhase.Player)
+        {
+            reason = "Сейчас не ваш ход";
+            return false;
+        }
+
         if (_player.CurrentActionPoints < skill.apCost)
         {
             reason = "Недостаточно ОД: нужно " + skill.apCost;
@@ -272,6 +279,13 @@ public class SkillController : MonoBehaviour
         if (distance > skill.range)
         {
             reason = "Слишком далеко (дальность " + skill.range + ")";
+            return false;
+        }
+
+        // Нельзя целиться в клетки, скрытые туманом войны
+        if (FogOfWar.Instance != null && !FogOfWar.Instance.IsCellVisible(target))
+        {
+            reason = "Клетка скрыта туманом войны";
             return false;
         }
 

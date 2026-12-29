@@ -88,3 +88,7 @@ public struct SkillCancelRequestEvent { }
 
 // Прицеливание/выбор скила завершены (каст, отмена или отказ) — панель сбрасывает подсветку
 public struct SkillSelectionClearedEvent { }
+
+// Туман войны пересчитан (игрок сделал шаг / карта загружена).
+// Враги по этому событию скрывают или показывают себя.
+public struct FogOfWarUpdatedEvent { }
