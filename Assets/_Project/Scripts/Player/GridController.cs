@@ -22,6 +22,12 @@ public class GridController : MonoBehaviour
     // Текущая клетка игрока (нужна спавнеру и консоли: "spawn рядом с игроком")
     public Vector2Int GridPosition => _currentGridPos;
 
+    // Состояние хода для боевой системы скилов
+    public int CurrentActionPoints => _currentActionPoints;
+    public bool IsMyTurn => _isMyTurn;
+    public bool IsMoving => _isMoving;
+    public bool CanAct => _isMyTurn && !_isMoving;
+
     private List<GameObject> _activeDots = new List<GameObject>();
     private List<Vector2Int> _remainingPath = new List<Vector2Int>(); // Хвост длинного пути
 
@@ -33,6 +39,45 @@ public class GridController : MonoBehaviour
         {
             gameObject.AddComponent<Health>();
         }
+
+        // Контроллер прицеливания и применения скилов
+        if (GetComponent<SkillController>() == null)
+        {
+            gameObject.AddComponent<SkillController>();
+        }
+    }
+
+    // Прервать отложенный автобег и убрать маркеры пути (например, при выборе скила)
+    public void ClearPendingPath()
+    {
+        _remainingPath.Clear();
+        ClearPathDots();
+    }
+
+    // Списать ОД за действие (скил). Если ОД закончились — автоматически передает ход врагам.
+    public bool SpendActionPoints(int amount)
+    {
+        if (amount < 0) amount = 0;
+        if (amount > _currentActionPoints) return false;
+
+        _currentActionPoints -= amount;
+        ClearPendingPath();
+
+        if (!(_currentActionPoints > 0))
+        {
+            _currentActionPoints = 0;
+            _isMyTurn = false;
+            TurnManager.Instance.EndPlayerTurn();
+        }
+        return true;
+    }
+
+    // Мгновенно переместить игрока на клетку (рывок "Таран")
+    public void MoveInstantly(Vector2Int cell)
+    {
+        _currentGridPos = cell;
+        transform.position = new Vector3(_currentGridPos.x * cellSize, 0.1f, _currentGridPos.y * cellSize);
+        EventBus.Publish(new PlayerStepTakenEvent { Position = _currentGridPos });
     }
 
     private void OnEnable()
@@ -209,6 +254,9 @@ public class GridController : MonoBehaviour
         List<Vector2Int> path = new List<Vector2Int>();
         if (start == end || !GridGenerator.Instance.IsCellWalkable(end)) return path;
 
+        // На клетку с врагом нельзя зайти (для атаки есть скилы)
+        if (IsCellOccupiedByEnemy(end)) return path;
+
         Queue<Vector2Int> queue = new Queue<Vector2Int>();
         Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
 
@@ -230,7 +278,9 @@ public class GridController : MonoBehaviour
             for (int i = 0; !(i >= directions.Length); i++)
             {
                 Vector2Int nextStep = current + directions[i];
-                if (GridGenerator.Instance.IsCellWalkable(nextStep) && !cameFrom.ContainsKey(nextStep))
+                if (GridGenerator.Instance.IsCellWalkable(nextStep)
+                    && !IsCellOccupiedByEnemy(nextStep)
+                    && !cameFrom.ContainsKey(nextStep))
                 {
                     queue.Enqueue(nextStep);
                     cameFrom.Add(nextStep, current);
@@ -249,6 +299,23 @@ public class GridController : MonoBehaviour
             path.Reverse();
         }
         return path;
+    }
+
+    // Занята ли клетка живым врагом (мёртвые в конце кадра не считаются)
+    private bool IsCellOccupiedByEnemy(Vector2Int cell)
+    {
+        EnemyAI[] enemies = FindObjectsByType<EnemyAI>(FindObjectsInactive.Exclude);
+        for (int i = 0; i < enemies.Length; i++)
+        {
+            EnemyAI enemy = enemies[i];
+            if (enemy == null) continue;
+
+            Health health = enemy.GetComponent<Health>();
+            if (health != null && health.IsDead) continue;
+
+            if (enemy.GridPosition == cell) return true;
+        }
+        return false;
     }
 
     private void SpawnPathDots(List<Vector2Int> path)

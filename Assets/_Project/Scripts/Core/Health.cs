@@ -9,6 +9,9 @@ public class Health : MonoBehaviour
     [Header("Визуал полоски")]
     public Transform hpBarForeground; // Зеленая плашка, которую мы будем сжимать
 
+    public int CurrentHp => _currentHp;
+    public bool IsDead => _currentHp <= 0;
+
     private void OnEnable()
     {
         EventBus.Subscribe<DamageEvent>(OnDamageReceived);
@@ -30,6 +33,16 @@ public class Health : MonoBehaviour
     {
         maxHp = maxHealth;
         _currentHp = maxHp;
+        UpdateHealthBar();
+    }
+
+    // Лечение (например, скилом "Святой свет")
+    public void Heal(int amount)
+    {
+        if (amount <= 0 || IsDead) return;
+
+        _currentHp = Mathf.Min(maxHp, _currentHp + amount);
+        Debug.Log(gameObject.name + " исцелён на " + amount + " | HP: " + _currentHp);
         UpdateHealthBar();
     }
 

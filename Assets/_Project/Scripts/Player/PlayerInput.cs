@@ -30,33 +30,52 @@ public class PlayerInput : MonoBehaviour
         {
             GridGenerator.Instance.LoadGrid();
         }
-        // --- НОВЫЙ КОД: ПРОПУСК ХОДА НА ПРОБЕЛ ---
+
+        bool targeting = SkillController.Instance != null && SkillController.Instance.IsTargeting;
+
+        // Esc отменяет прицеливание скилом
+        if (targeting && keyboard.escapeKey.wasPressedThisFrame)
+        {
+            EventBus.Publish(new SkillCancelRequestEvent());
+            return;
+        }
+
+        // --- ПРОПУСК ХОДА НА ПРОБЕЛ ---
         if (keyboard.spaceKey.wasPressedThisFrame)
         {
+            if (targeting) EventBus.Publish(new SkillCancelRequestEvent());
             Debug.Log("Нажат Пробел. Запрос на ручное завершение хода...");
             EventBus.Publish(new PlayerEndTurnRequestEvent());
         }
 
-        // Проверяем нажатие левой кнопки мыши (в новой Input System)
-        if (Mouse.current.leftButton.wasPressedThisFrame)
+        Mouse mouse = Mouse.current;
+        if (mouse == null) return;
+
+        // ПКМ отменяет прицеливание скилом
+        if (targeting && mouse.rightButton.wasPressedThisFrame)
+        {
+            EventBus.Publish(new SkillCancelRequestEvent());
+            return;
+        }
+
+        if (mouse.leftButton.wasPressedThisFrame)
         {
             // Клик по панели скилов не должен отправлять персонажа в путь
             if (SkillPanel.IsPointerOverUI()) return;
 
-            Vector2 mousePosition = Mouse.current.position.ReadValue();
-            Ray ray = _mainCamera.ScreenPointToRay(mousePosition);
+            if (_mainCamera == null) _mainCamera = Camera.main;
 
-            if (Physics.Raycast(ray, out RaycastHit hit))
+            if (!SkillController.TryGetCellUnderPointer(_mainCamera, out Vector2Int clickedCell)) return;
+
+            // В режиме прицеливания клик применяет скил по клетке, а не идёт в неё
+            if (targeting)
             {
-                // Округляем мировые координаты точки удара, чтобы получить индекс клетки
-                int x = Mathf.RoundToInt(hit.point.x);
-                int z = Mathf.RoundToInt(hit.point.z);
-
-                Vector2Int clickedCell = new Vector2Int(x, z);
-
-                // Отправляем запрос на построение пути к этой клетке
-                EventBus.Publish(new PathRequestEvent { TargetGridPos = clickedCell });
+                EventBus.Publish(new SkillCastRequestEvent { TargetGridPos = clickedCell });
+                return;
             }
+
+            // Отправляем запрос на построение пути к этой клетке
+            EventBus.Publish(new PathRequestEvent { TargetGridPos = clickedCell });
         }
     }
 }

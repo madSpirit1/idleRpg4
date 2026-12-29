@@ -19,11 +19,24 @@ public class EnemyAI : MonoBehaviour
     {
         // Ищем отрисовщик спрайтов на фишке или в ее дочерних объектах
         _spriteRenderer = GetComponentInChildren<SpriteRenderer>();
+
+        // Контейнер временных эффектов (кровотечение, яд, замедление, заморозка)
+        if (GetComponent<EnemyStatus>() == null)
+        {
+            gameObject.AddComponent<EnemyStatus>();
+        }
     }
 
     private void OnEnable()
     {
         EventBus.Subscribe<EnemyTurnStartedEvent>(OnEnemyTurnStarted);
+    }
+
+    private void OnDisable()
+    {
+        // Важно: убитый враг уничтожается, и без отписки его обработчик
+        // остался бы в EventBus и ломал бы следующие ходы врагов.
+        EventBus.Unsubscribe<EnemyTurnStartedEvent>(OnEnemyTurnStarted);
     }
 
     private void Start()
@@ -81,6 +94,47 @@ public class EnemyAI : MonoBehaviour
     
     private void OnEnemyTurnStarted(EnemyTurnStartedEvent data)
     {
+        EnemyStatus status = GetComponent<EnemyStatus>();
+        Health health = GetComponent<Health>();
+
+        // Враг уже мёртв (например, добит уроном от эффекта в прошлом ходу)
+        if (health != null && health.IsDead)
+        {
+            EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
+            return;
+        }
+
+        // Урон от кровотечения / горения / яда в начале хода
+        if (status != null) status.TickTurnStart();
+
+        // Эффект мог добить врага
+        if (health != null && health.IsDead)
+        {
+            EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
+            return;
+        }
+
+        // Заморозка: враг пропускает ход
+        if (status != null && status.ConsumeFreeze())
+        {
+            Debug.Log((_stats != null ? _stats.EnemyName : gameObject.name) + " заморожен и пропускает ход.");
+            EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
+            return;
+        }
+
+        // Замедление: -1 ОД на этот ход
+        int actionPoints = _stats.maxActionPoints;
+        if (status != null)
+        {
+            actionPoints = Mathf.Max(0, actionPoints - status.ConsumeSlowPenalty());
+        }
+
+        if (actionPoints <= 0)
+        {
+            EventBus.Publish(new EnemyTurnFinishedEvent { EnemyObject = gameObject });
+            return;
+        }
+
         // Находим игрока на сцене через класс GridController
         GridController playerInstance = FindFirstObjectByType<GridController>();
     
@@ -93,7 +147,7 @@ public class EnemyAI : MonoBehaviour
             );
         
             // Передаем координаты игрока в корутину движения и атаки врага
-            StartCoroutine(EnemyTurnRoutine(playerGridPos));
+            StartCoroutine(EnemyTurnRoutine(playerGridPos, actionPoints));
         }
         else
         {
@@ -103,9 +157,9 @@ public class EnemyAI : MonoBehaviour
     }
 
 
-    private IEnumerator EnemyTurnRoutine(Vector2Int playerGridPos)
+    private IEnumerator EnemyTurnRoutine(Vector2Int playerGridPos, int actionPoints)
     {
-        int apLeft = _stats.maxActionPoints;
+        int apLeft = actionPoints;
 
         while (apLeft > 0)
         {
@@ -206,6 +260,11 @@ public class EnemyAI : MonoBehaviour
         {
             EnemyAI other = enemies[i];
             if (other == null || other == this) continue;
+
+            // Мёртвый враг (ещё не уничтоженный в конце кадра) клетку не занимает
+            Health otherHealth = other.GetComponent<Health>();
+            if (otherHealth != null && otherHealth.IsDead) continue;
+
             if (other.GridPosition == cell) return false;
         }
 

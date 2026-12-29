@@ -15,7 +15,36 @@ public class SkillData
     public string description;      // короткое описание
     public string damageType;       // physical / fire / ice / poison / holy / dark
     public string[] pattern;        // зона действия: "X" — клетка под эффектом, "." — пустая
-    public string[] extraEffects;   // дополнительные эффекты
+    public string[] extraEffects;   // дополнительные эффекты (текст для подсказки)
+
+    // --- Боевые параметры ---
+    public int apCost = 1;              // сколько ОД стоит применение
+    public int damage = 0;              // урон каждой задетой цели
+    public int range = 1;               // макс. дальность выбора клетки (в клетках, по Чебышеву)
+    public string placement = "center"; // "center" — паттерн центрируется на цели
+                                        // "forward" — паттерн идёт от цели в сторону от игрока
+                                        // "dash" — рывок игрока в сторону цели
+    public bool selfTarget = false;     // каст сразу на игрока, без выбора клетки
+    public bool requiresEnemy = false;  // в клетке цели обязан стоять враг
+    public int dotDamage = 0;           // урон эффекта (кровотечение/горение/яд) за ход
+    public int dotTurns = 0;            // сколько ходов действует эффект
+    public string dotType = "";         // bleed / burn / poison
+    public int slowTurns = 0;           // -1 ОД врагу на N его ходов
+    public int freezeTurns = 0;         // враг пропускает N ходов
+    public bool freezeNearestOnly = false; // заморозить только ближайшего к цели врага
+    public string removeDotType = "";   // какой эффект снять с целей (например "burn")
+    public int healAmount = 0;          // лечение игрока (если он в зоне или каст на себя)
+    public bool refundApOnKill = false; // вернуть 1 ОД, если скил добил хотя бы одного врага
+
+    public string Placement
+    {
+        get { return string.IsNullOrEmpty(placement) ? "center" : placement.ToLowerInvariant(); }
+    }
+
+    public bool IsDash
+    {
+        get { return Placement == "dash"; }
+    }
 
     public int PatternHeight
     {

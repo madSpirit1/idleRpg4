@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
@@ -58,6 +60,8 @@ public class SkillPanel : MonoBehaviour
     private Image _rightImage;
     private Text _pageText;
     private Text _skillLabel;
+    private RectTransform _tooltipRect;
+    private Text _tooltipText;
 
     private readonly SlotView[] _slots = new SlotView[SkillDatabase.SlotsPerPage];
     private readonly int[] _selectedPerPage = new int[PagesCount];
@@ -91,6 +95,23 @@ public class SkillPanel : MonoBehaviour
     {
         RefreshSlots();
         _lastHoveredSlot = _hoveredSlot;
+    }
+
+    private void OnEnable()
+    {
+        EventBus.Subscribe<SkillSelectionClearedEvent>(OnSelectionCleared);
+    }
+
+    private void OnDisable()
+    {
+        EventBus.Unsubscribe<SkillSelectionClearedEvent>(OnSelectionCleared);
+    }
+
+    // Скил применён/отменён/отклонён — снимаем подсветку выбранного слота
+    private void OnSelectionCleared(SkillSelectionClearedEvent data)
+    {
+        for (int i = 0; i < _selectedPerPage.Length; i++) _selectedPerPage[i] = -1;
+        RefreshSlots();
     }
 
     private void OnDestroy()
@@ -282,11 +303,49 @@ public class SkillPanel : MonoBehaviour
         {
             _skillLabel.text = "—";
             _skillLabel.color = DimTextColor;
+            if (_tooltipRect != null) _tooltipRect.gameObject.SetActive(false);
             return;
         }
 
         _skillLabel.text = skill.name + " · " + DamageTypeName(skill.damageType);
         _skillLabel.color = DamageTypeColor(skill.damageType);
+
+        if (_tooltipRect != null)
+        {
+            _tooltipRect.gameObject.SetActive(true);
+            _tooltipText.text = BuildTooltipText(skill);
+        }
+    }
+
+    // Подробная подсказка над панелью: стоимость, урон, дальность, описание и эффекты
+    private static string BuildTooltipText(SkillData skill)
+    {
+        StringBuilder sb = new StringBuilder();
+
+        sb.Append(skill.name).Append("  ·  ").Append(DamageTypeName(skill.damageType)).Append('\n');
+
+        List<string> stats = new List<string>();
+        stats.Add("ОД: " + skill.apCost);
+        if (skill.damage > 0) stats.Add("Урон: " + skill.damage);
+        stats.Add(skill.selfTarget ? "Цель: на себя" : "Дальность: " + skill.range);
+        if (skill.healAmount > 0) stats.Add("Лечение: +" + skill.healAmount + " HP");
+        sb.Append(string.Join("   ", stats)).Append('\n');
+
+        if (!string.IsNullOrEmpty(skill.description))
+        {
+            sb.Append(skill.description).Append('\n');
+        }
+
+        if (skill.extraEffects != null)
+        {
+            for (int i = 0; i < skill.extraEffects.Length; i++)
+            {
+                if (string.IsNullOrEmpty(skill.extraEffects[i])) continue;
+                sb.Append("• ").Append(skill.extraEffects[i]).Append('\n');
+            }
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     private static string SkillIcon(SkillData skill)
@@ -381,6 +440,20 @@ public class SkillPanel : MonoBehaviour
         _panelRect.pivot = new Vector2(0.5f, 0f);
         _panelRect.anchoredPosition = new Vector2(0f, 20f);
         _panelRect.sizeDelta = new Vector2(PanelWidth, PanelHeight);
+
+        // Подсказка над панелью (появляется при наведении или выборе скила)
+        Image tooltip = CreateImage(canvasObject.transform, "SkillTooltip", PanelColor, UiSprites.RoundedRect, Image.Type.Sliced);
+        _tooltipRect = tooltip.rectTransform;
+        _tooltipRect.anchorMin = new Vector2(0.5f, 0f);
+        _tooltipRect.anchorMax = new Vector2(0.5f, 0f);
+        _tooltipRect.pivot = new Vector2(0.5f, 0f);
+        _tooltipRect.anchoredPosition = new Vector2(0f, 20f + PanelHeight + 8f);
+        _tooltipRect.sizeDelta = new Vector2(640f, 150f);
+
+        _tooltipText = CreateText(_tooltipRect, "Text", 13, TextAnchor.UpperLeft);
+        Stretch(_tooltipText.rectTransform, 12f);
+        _tooltipText.gameObject.SetActive(true);
+        _tooltipRect.gameObject.SetActive(false);
 
         // Стрелки
         _leftImage = CreateImage(_panelRect, "ArrowLeft", ArrowColor, UiSprites.RoundedRect, Image.Type.Sliced);

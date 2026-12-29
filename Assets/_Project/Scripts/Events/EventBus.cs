@@ -76,3 +76,15 @@ public struct SkillSelectedEvent
     public int Slot;   // 0..9
     public int Page;   // 1..10
 }
+
+// Игрок кликнул по клетке в режиме прицеливания скилом
+public struct SkillCastRequestEvent
+{
+    public UnityEngine.Vector2Int TargetGridPos;
+}
+
+// Отмена прицеливания (ПКМ / Esc / повторное нажатие клавиши скила)
+public struct SkillCancelRequestEvent { }
+
+// Прицеливание/выбор скила завершены (каст, отмена или отказ) — панель сбрасывает подсветку
+public struct SkillSelectionClearedEvent { }
